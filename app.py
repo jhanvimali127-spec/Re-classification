@@ -1,10 +1,8 @@
-
+```python
 import streamlit as st
-import pickle
+import pandas as pd
+import joblib
 import re
-import os
-import glob
-import tempfile
 import nltk
 import fitz
 import docx2txt
@@ -14,9 +12,9 @@ from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
 
 
-# =====================================
+# --------------------------------
 # 1. PAGE CONFIGURATION
-# =====================================
+# --------------------------------
 
 st.set_page_config(
     page_title="AI Resume Classification",
@@ -24,135 +22,100 @@ st.set_page_config(
     layout="wide"
 )
 
+st.title("📄 AI Resume Classification System")
+st.write(
+    "Upload a resume to predict its job category, "
+    "estimate experience and identify skills."
+)
 
-# =====================================
-# 2. NLTK SETUP
-# =====================================
+
+# --------------------------------
+# 2. DOWNLOAD NLTK RESOURCES
+# --------------------------------
 
 @st.cache_resource
-def setup_nltk():
+def load_nltk_resources():
 
-    resources = [
-        "stopwords",
-        "punkt",
-        "punkt_tab",
-        "wordnet",
-        "omw-1.4"
-    ]
+    nltk.download("punkt", quiet=True)
+    nltk.download("punkt_tab", quiet=True)
+    nltk.download("stopwords", quiet=True)
+    nltk.download("wordnet", quiet=True)
 
-    for resource in resources:
-        nltk.download(resource, quiet=True)
-
-
-setup_nltk()
-
-stop_words = set(stopwords.words("english"))
-lemmatizer = WordNetLemmatizer()
+    return (
+        set(stopwords.words("english")),
+        WordNetLemmatizer()
+    )
 
 
-# =====================================
+stop_words, lemmatizer = load_nltk_resources()
+
+
+# --------------------------------
 # 3. LOAD TRAINED MODEL
-# =====================================
+# --------------------------------
 
 @st.cache_resource
 def load_model():
 
-    files = glob.glob(
-        "resume_classifier_artifacts*.pkl"
-    )
-
-    if not files:
-        raise FileNotFoundError(
-            "Trained model file not found."
-        )
-
-    with open(files[0], "rb") as file:
-        artifacts = pickle.load(file)
-
-    return artifacts["model"]
+    return joblib.load("Final_Decision_Tree_Model.pkl")
 
 
 try:
     model = load_model()
-    model_loaded = True
+    st.success("Decision Tree model loaded successfully!")
 
-except Exception as error:
-    model_loaded = False
-    st.error(f"Model loading error: {error}")
+except Exception as e:
+    st.error(f"Could not load model: {e}")
+    st.stop()
 
 
-# =====================================
+# --------------------------------
 # 4. EXTRACT RESUME TEXT
-# =====================================
+# --------------------------------
 
-def extract_resume(uploaded_file):
+def extract_resume_text(uploaded_file):
 
-    extension = os.path.splitext(
-        uploaded_file.name
-    )[1].lower()
+    file_name = uploaded_file.name.lower()
 
-    if extension == ".pdf":
+    if file_name.endswith(".pdf"):
 
-        pdf = fitz.open(
-            stream=uploaded_file.getvalue(),
+        pdf_document = fitz.open(
+            stream=uploaded_file.read(),
             filetype="pdf"
         )
 
         text = ""
 
-        for page in pdf:
+        for page in pdf_document:
             text += page.get_text() + "\n"
 
-        pdf.close()
-
         return text
 
-    elif extension == ".docx":
+    elif file_name.endswith(".docx"):
 
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=".docx"
-        ) as temp:
-
-            temp.write(uploaded_file.getvalue())
-            temp_path = temp.name
-
-        try:
-            text = docx2txt.process(temp_path)
-
-        finally:
-            os.remove(temp_path)
-
+        text = docx2txt.process(uploaded_file)
         return text
 
-    raise ValueError("Upload PDF or DOCX only.")
+    elif file_name.endswith(".txt"):
+
+        return uploaded_file.read().decode(
+            "utf-8",
+            errors="ignore"
+        )
+
+    else:
+        raise ValueError(
+            "Please upload a PDF, DOCX or TXT resume."
+        )
 
 
-# =====================================
+# --------------------------------
 # 5. TEXT PREPROCESSING
-# =====================================
+# --------------------------------
 
-def clean_text(text):
+def preprocess_resume(text):
 
     text = text.lower()
-
-    text = re.sub(
-        r"http\S+|www\S+",
-        " ",
-        text
-    )
-
-    text = re.sub(
-        r"\S+@\S+",
-        " ",
-        text
-    )
-
-    text = re.sub(
-        r"<.*?>",
-        " ",
-        text
-    )
 
     text = re.sub(
         r"[^a-zA-Z\s]",
@@ -160,207 +123,248 @@ def clean_text(text):
         text
     )
 
-    text = re.sub(
-        r"\s+",
-        " ",
-        text
-    ).strip()
-
     tokens = word_tokenize(text)
 
-    tokens = [
+    filtered_words = [
         word for word in tokens
         if word not in stop_words
     ]
 
-    tokens = [
+    lemmatized_words = [
         lemmatizer.lemmatize(word)
-        for word in tokens
+        for word in filtered_words
     ]
 
-    return " ".join(tokens)
+    return " ".join(lemmatized_words)
 
 
-# =====================================
+# --------------------------------
 # 6. EXPERIENCE EXTRACTION
-# =====================================
+# --------------------------------
 
 def extract_experience(text):
 
+    text = text.lower()
+
     patterns = [
-        r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)\s+of\s+(?:total\s+)?experience",
-
+        r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)\s+of\s+experience",
         r"experience\s*[:\-]?\s*(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)",
-
-        r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)"
+        r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)\s+experience"
     ]
 
     for pattern in patterns:
 
-        match = re.search(
-            pattern,
-            text,
-            re.IGNORECASE
+        matches = re.findall(pattern, text)
+
+        if matches:
+
+            years = [float(value) for value in matches]
+
+            return max(years)
+
+    return None
+
+
+# --------------------------------
+# 7. SKILL EXTRACTION
+# --------------------------------
+
+SKILLS = [
+    "Python", "Java", "JavaScript",
+    "React", "ReactJS", "HTML", "CSS",
+    "Bootstrap", "Redux",
+    "SQL", "MySQL", "SQL Server",
+    "Database", "Stored Procedure",
+    "SSIS", "ETL",
+    "Oracle", "PeopleSoft", "FSCM",
+    "Application Designer",
+    "Workday", "Workday HCM",
+    "EIB", "Business Process",
+    "Core Connector", "XSLT",
+    "Excel", "Power BI", "Tableau",
+    "Machine Learning", "Data Analysis"
+]
+
+
+def extract_skills(text):
+
+    text_lower = text.lower()
+
+    found_skills = []
+
+    for skill in SKILLS:
+
+        pattern = (
+            r"(?<![a-z0-9])"
+            + re.escape(skill.lower())
+            + r"(?![a-z0-9])"
         )
 
-        if match:
-            return match.group(1) + " years"
+        if re.search(pattern, text_lower):
 
-    if re.search(
-        r"\bfresher\b|\bentry.level\b",
-        text,
-        re.IGNORECASE
-    ):
-        return "Fresher"
+            found_skills.append(skill)
 
-    return "Not clearly mentioned"
+    return found_skills
 
 
-# =====================================
-# 7. STREAMLIT INTERFACE
-# =====================================
+# --------------------------------
+# 8. FILE UPLOADER
+# --------------------------------
 
-st.title("📄 AI Resume Classification System")
+st.subheader("Upload Your Resume")
 
-st.write(
-    "Upload a resume to automatically identify "
-    "its professional category and experience."
+uploaded_file = st.file_uploader(
+    "Choose a resume",
+    type=["pdf", "docx", "txt"]
 )
 
-st.divider()
 
+# --------------------------------
+# 9. PREDICTION
+# --------------------------------
 
-# =====================================
-# 8. UPLOAD RESUME
-# =====================================
+if uploaded_file is not None:
 
-if model_loaded:
+    if st.button("Analyze Resume", type="primary"):
 
-    st.success("Machine Learning model loaded successfully!")
+        try:
 
-    uploaded_file = st.file_uploader(
-        "Choose a Resume",
-        type=["pdf", "docx"]
-    )
+            with st.spinner("Analyzing resume..."):
 
-    if uploaded_file:
+                resume_text = extract_resume_text(
+                    uploaded_file
+                )
 
-        st.success("Resume uploaded successfully!")
+                if not resume_text.strip():
+                    st.error(
+                        "No readable text found. "
+                        "Please upload a text-based PDF or DOCX."
+                    )
+                    st.stop()
 
-        if st.button(
-            "Analyze Resume",
-            type="primary",
-            use_container_width=True
-        ):
+                processed_text = preprocess_resume(
+                    resume_text
+                )
 
-            try:
+                prediction = model.predict(
+                    [processed_text]
+                )[0]
 
-                with st.spinner("Analyzing resume..."):
+                experience = extract_experience(
+                    resume_text
+                )
 
-                    # Extract text
-                    raw_text = extract_resume(
-                        uploaded_file
+                skills = extract_skills(
+                    resume_text
+                )
+
+            # --------------------------------
+            # 10. DISPLAY RESULTS
+            # --------------------------------
+
+            st.divider()
+
+            st.header("Resume Analysis Results")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.subheader("Predicted Category")
+
+                st.success(str(prediction))
+
+            with col2:
+
+                st.subheader("Estimated Experience")
+
+                if experience is not None:
+
+                    st.metric(
+                        "Experience",
+                        f"{experience:g} years"
                     )
 
-                    if not raw_text.strip():
+                else:
 
-                        st.error(
-                            "No readable text found."
-                        )
-                        st.stop()
-
-                    # Preprocess text
-                    cleaned_text = clean_text(
-                        raw_text
+                    st.info(
+                        "Experience could not be identified "
+                        "from the resume text."
                     )
 
-                    if not cleaned_text.strip():
+            # --------------------------------
+            # 11. DISPLAY SKILLS
+            # --------------------------------
 
-                        st.error(
-                            "No usable resume text found."
-                        )
-                        st.stop()
+            st.divider()
 
-                    # Predict category
-                    # Model is a complete Pipeline.
-                    # Do not transform text separately.
+            st.subheader("Extracted Skills")
 
-                    prediction = model.predict(
-                        [cleaned_text]
-                    )[0]
+            if skills:
 
-                    # Extract experience
-                    experience = extract_experience(
-                        raw_text
-                    )
+                st.write(", ".join(skills))
 
-                # =====================================
-                # 9. DISPLAY RESULTS
-                # =====================================
+            else:
 
-                st.divider()
+                st.info("No listed skills were detected.")
 
-                st.header("📊 Resume Analysis Results")
+            # --------------------------------
+            # 12. RESUME TEXT PREVIEW
+            # --------------------------------
 
-                col1, col2 = st.columns(2)
+            st.divider()
 
-                col1.metric(
-                    "Experience",
-                    experience
+            with st.expander("View Extracted Resume Text"):
+
+                st.text_area(
+                    "Resume Content",
+                    resume_text,
+                    height=300
                 )
 
-                col2.metric(
-                    "Predicted Category",
-                    str(prediction)
-                )
+            # --------------------------------
+            # 13. PREDICTION REPORT
+            # --------------------------------
 
-                st.success(
-                    "Resume analysis completed successfully!"
-                )
+            report = pd.DataFrame([{
+                "Filename": uploaded_file.name,
+                "Predicted Category": prediction,
+                "Estimated Experience": (
+                    f"{experience:g} years"
+                    if experience is not None
+                    else "Not identified"
+                ),
+                "Extracted Skills": ", ".join(skills)
+            }])
 
-                st.subheader("Resume Information")
+            st.divider()
 
-                st.write(
-                    "**Uploaded File:**",
-                    uploaded_file.name
-                )
+            st.subheader("Download Report")
 
-                st.write(
-                    "**Total Words:**",
-                    len(raw_text.split())
-                )
+            st.download_button(
+                label="Download Resume Analysis CSV",
+                data=report.to_csv(index=False).encode("utf-8"),
+                file_name="resume_analysis.csv",
+                mime="text/csv"
+            )
 
-                with st.expander(
-                    "View Original Resume Text"
-                ):
-                    st.text(raw_text[:10000])
+            st.success("Resume analysis completed!")
 
-                with st.expander(
-                    "View Preprocessed Text"
-                ):
-                    st.text(cleaned_text[:10000])
+        except Exception as e:
 
-            except Exception as error:
+            st.error(f"Error analyzing resume: {e}")
 
-                st.error(
-                    f"Analysis error: {error}"
-                )
-
-else:
-
-    st.error(
-        "Model could not be loaded. "
-        "Check your PKL file in GitHub."
-    )
-
-
-# =====================================
-# 10. FOOTER
-# =====================================
 
 st.divider()
 
 st.caption(
-    "Resume Classification System | "
-    "NLP | TF-IDF | SVM | Machine Learning"
+    "AI Resume Classification System | "
+    "Machine Learning Project | Decision Tree"
 )
+
+st.caption(
+    "Note: Experience is estimated using explicit "
+    "experience statements. It may not capture every "
+    "employment period. Always verify extracted information."
+)
+```
