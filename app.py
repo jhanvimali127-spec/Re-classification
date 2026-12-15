@@ -124,6 +124,7 @@ def clean_text(text):
 
 
 # CANDIDATE NAME
+
 def extract_name(text):
 
     lines = [
@@ -132,23 +133,45 @@ def extract_name(text):
         if line.strip()
     ]
 
-    for line in lines[:8]:
+    excluded_words = {
+        "classification", "internal", "confidential",
+        "resume", "curriculum", "vitae", "profile",
+        "experience", "education", "skills",
+        "objective", "summary", "contact",
+        "phone", "email", "address", "developer"
+    }
+
+    for line in lines[:40]:
 
         line = re.sub(
-            r"[^a-zA-Z .'-]",
-            "",
+            r'[^a-zA-Z .\'-]',
+            ' ',
             line
         ).strip()
 
         words = line.split()
 
-        if (
-            2 <= len(words) <= 4
-            and all(len(word) > 1 for word in words)
-        ):
-            return line
+        if not 1 <= len(words) <= 4:
+            continue
 
-    return "Not identified"
+        lower_words = {word.lower() for word in words}
+
+        if lower_words & excluded_words:
+            continue
+
+        if any(len(word) < 2 for word in words):
+            continue
+
+        if len(words) == 1 and len(line) < 4:
+            continue
+
+        if not all(word[0].isupper() for word in words):
+            continue
+
+        return line
+
+    return "Name not identified"
+
 
 
 # EXPERIENCE
