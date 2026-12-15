@@ -199,16 +199,29 @@ if uploaded_file:
 
                 else:
 
-                    # Preprocess
-                    cleaned_text = preprocess_text(raw_text)
+# --------------------------------
+# PREDICTION
+# --------------------------------
 
-                    # Vectorization
-                    features = vectorizer.transform(
-                        [cleaned_text]
-                    )
+from sklearn.pipeline import Pipeline
 
-                    # Prediction
-                    prediction = model.predict(features)[0]
+if isinstance(model, Pipeline):
+
+    # Pipeline handles text vectorization internally
+    prediction = model.predict([cleaned_text])[0]
+
+else:
+
+    # Separate vectorizer and classifier
+    features = vectorizer.transform([cleaned_text])
+
+    prediction = model.predict(features)[0]
+
+                    
+
+                    
+
+            
 
                     # Candidate information
                     name = extract_name(raw_text)
