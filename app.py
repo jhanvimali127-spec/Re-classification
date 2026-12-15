@@ -5,15 +5,19 @@ import re
 import nltk
 import fitz
 import docx2txt
+import subprocess
+import tempfile
+import os
+import html
 
 from nltk.corpus import stopwords
 from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
 
 
-# --------------------------------
+# ==========================================
 # 1. PAGE CONFIGURATION
-# --------------------------------
+# ==========================================
 
 st.set_page_config(
     page_title="RESUME CLASSIFICATION",
@@ -28,10 +32,24 @@ st.write(
     "estimate experience and identify skills."
 )
 
+st.divider()
 
-# --------------------------------
-# 2. DOWNLOAD NLTK RESOURCES
-# --------------------------------
+
+# ==========================================
+# 2. CATEGORIES
+# ==========================================
+
+EXPECTED_CATEGORIES = {
+    "peoplesoft resume",
+    "react developer",
+    "sql developer",
+    "workday"
+}
+
+
+# ==========================================
+# 3. NLTK RESOURCES
+# ==========================================
 
 @st.cache_resource
 def load_nltk_resources():
@@ -47,12 +65,17 @@ def load_nltk_resources():
     )
 
 
-stop_words, lemmatizer = load_nltk_resources()
+try:
+    stop_words, lemmatizer = load_nltk_resources()
+
+except Exception as e:
+    st.error(f"Could not load text-processing resources: {e}")
+    st.stop()
 
 
-# --------------------------------
-# 3. LOAD TRAINED MODEL
-# --------------------------------
+# ==========================================
+# 4. LOAD TRAINED MODEL
+# ==========================================
 
 @st.cache_resource
 def load_model():
@@ -62,25 +85,57 @@ def load_model():
 
 try:
     model = load_model()
+
+    if not hasattr(model, "classes_"):
+        st.error(
+            "The saved model does not expose class labels. "
+            "Please check your trained model file."
+        )
+        st.stop()
+
+    model_categories = {
+        str(category).strip().lower()
+        for category in model.classes_
+    }
+
+    if model_categories != EXPECTED_CATEGORIES:
+        st.error(
+            "The model categories do not match the four "
+            "expected categories. Check the labels used "
+            "during model training."
+        )
+        st.write("Categories found in model:", list(model.classes_))
+        st.stop()
+
     st.success("Decision Tree model loaded successfully!")
 
 except Exception as e:
-    st.error(f"Could not load model: {e}")
+    st.error(
+        "Could not load the trained model. "
+        "This may be caused by a scikit-learn version "
+        "mismatch between training and deployment."
+    )
+    st.code(str(e))
+    st.info(
+        "Use the same scikit-learn version that was used "
+        "to train and save Final_Decision_Tree_Model.pkl."
+    )
     st.stop()
 
 
-# --------------------------------
-# 4. EXTRACT RESUME TEXT
-# --------------------------------
+# ==========================================
+# 5. EXTRACT TEXT FROM RESUME
+# ==========================================
 
 def extract_resume_text(uploaded_file):
 
     file_name = uploaded_file.name.lower()
+    file_bytes = uploaded_file.getvalue()
 
     if file_name.endswith(".pdf"):
 
         pdf_document = fitz.open(
-            stream=uploaded_file.read(),
+            stream=file_bytes,
             filetype="pdf"
         )
 
@@ -95,25 +150,98 @@ def extract_resume_text(uploaded_file):
 
     elif file_name.endswith(".docx"):
 
-        text = docx2txt.process(uploaded_file)
-        return text
+        with tempfile.NamedTemporaryFile(
+            suffix=".docx",
+            delete=False
+        ) as temp_file:
+
+            temp_file.write(file_bytes)
+            temp_path = temp_file.name
+
+        try:
+            return docx2txt.process(temp_path)
+
+        finally:
+            os.remove(temp_path)
+
+    elif file_name.endswith(".doc"):
+
+        with tempfile.NamedTemporaryFile(
+            suffix=".doc",
+            delete=False
+        ) as temp_file:
+
+            temp_file.write(file_bytes)
+            temp_path = temp_file.name
+
+        try:
+            result = subprocess.run(
+                ["antiword", temp_path],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode != 0:
+                raise ValueError(
+                    "Could not read this DOC file. "
+                    "Try saving it as DOCX and uploading again."
+                )
+
+            return result.stdout
+
+        except FileNotFoundError:
+            raise ValueError(
+                "DOC extraction is unavailable on the server. "
+                "Install antiword using packages.txt or "
+                "upload the document as DOCX."
+            )
+
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
     elif file_name.endswith(".txt"):
 
-        return uploaded_file.read().decode(
+        return file_bytes.decode(
             "utf-8",
             errors="ignore"
         )
 
-    else:
-        raise ValueError(
-            "Please upload a PDF, DOCX or TXT resume."
+    elif file_name.endswith(".rtf"):
+
+        raw_text = file_bytes.decode(
+            "utf-8",
+            errors="ignore"
         )
 
+        raw_text = re.sub(
+            r"\\'[0-9a-fA-F]{2}",
+            " ",
+            raw_text
+        )
 
-# --------------------------------
-# 5. TEXT PREPROCESSING
-# --------------------------------
+        raw_text = re.sub(
+            r"\\[a-zA-Z]+-?\d* ?",
+            " ",
+            raw_text
+        )
+
+        raw_text = re.sub(
+            r"[{}]",
+            " ",
+            raw_text
+        )
+
+        return raw_text
+
+    else:
+        raise ValueError("Unsupported file format.")
+
+
+# ==========================================
+# 6. TEXT PREPROCESSING
+# ==========================================
 
 def preprocess_resume(text):
 
@@ -140,9 +268,9 @@ def preprocess_resume(text):
     return " ".join(lemmatized_words)
 
 
-# --------------------------------
-# 6. EXPERIENCE EXTRACTION
-# --------------------------------
+# ==========================================
+# 7. EXPERIENCE EXTRACTION
+# ==========================================
 
 def extract_experience(text):
 
@@ -154,22 +282,24 @@ def extract_experience(text):
         r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)\s+experience"
     ]
 
+    matches_found = []
+
     for pattern in patterns:
 
         matches = re.findall(pattern, text)
 
-        if matches:
+        for value in matches:
+            matches_found.append(float(value))
 
-            years = [float(value) for value in matches]
-
-            return max(years)
+    if matches_found:
+        return max(matches_found)
 
     return None
 
 
-# --------------------------------
-# 7. SKILL EXTRACTION
-# --------------------------------
+# ==========================================
+# 8. SKILL EXTRACTION
+# ==========================================
 
 SKILLS = [
     "Python", "Java", "JavaScript",
@@ -203,29 +333,31 @@ def extract_skills(text):
         )
 
         if re.search(pattern, text_lower):
-
             found_skills.append(skill)
 
     return found_skills
 
 
-# --------------------------------
-# 8. FILE UPLOADER
-# --------------------------------
+# ==========================================
+# 9. RESUME UPLOADER
+# ==========================================
 
 st.subheader("Upload Your Resume")
 
 uploaded_file = st.file_uploader(
-    "Choose a resume",
-    type=["pdf", "docx", "txt"]
+    "Choose your resume",
+    type=["pdf", "doc", "docx", "txt", "rtf"],
+    help="Supported formats: PDF, DOC, DOCX, TXT and RTF."
 )
 
 
-# --------------------------------
-# 9. PREDICTION
-# --------------------------------
+# ==========================================
+# 10. ANALYZE RESUME
+# ==========================================
 
 if uploaded_file is not None:
+
+    st.info(f"Selected file: {uploaded_file.name}")
 
     if st.button("Analyze Resume", type="primary"):
 
@@ -233,36 +365,34 @@ if uploaded_file is not None:
 
             with st.spinner("Analyzing resume..."):
 
-                resume_text = extract_resume_text(
-                    uploaded_file
-                )
+                resume_text = extract_resume_text(uploaded_file)
 
                 if not resume_text.strip():
                     st.error(
-                        "No readable text found. "
-                        "Please upload a text-based PDF or DOCX."
+                        "No readable text was found in this resume. "
+                        "Please upload another file."
                     )
                     st.stop()
 
-                processed_text = preprocess_resume(
-                    resume_text
+                processed_text = preprocess_resume(resume_text)
+
+                if not processed_text.strip():
+                    st.error(
+                        "No usable text was found after preprocessing."
+                    )
+                    st.stop()
+
+                prediction = str(
+                    model.predict([processed_text])[0]
                 )
 
-                prediction = model.predict(
-                    [processed_text]
-                )[0]
+                experience = extract_experience(resume_text)
 
-                experience = extract_experience(
-                    resume_text
-                )
+                skills = extract_skills(resume_text)
 
-                skills = extract_skills(
-                    resume_text
-                )
-
-            # --------------------------------
-            # 10. DISPLAY RESULTS
-            # --------------------------------
+            # ==================================
+            # 11. DISPLAY RESULTS
+            # ==================================
 
             st.divider()
 
@@ -273,8 +403,7 @@ if uploaded_file is not None:
             with col1:
 
                 st.subheader("Predicted Category")
-
-                st.success(str(prediction))
+                st.success(prediction)
 
             with col2:
 
@@ -294,9 +423,9 @@ if uploaded_file is not None:
                         "from the resume text."
                     )
 
-            # --------------------------------
-            # 11. DISPLAY SKILLS
-            # --------------------------------
+            # ==================================
+            # 12. DISPLAY SKILLS
+            # ==================================
 
             st.divider()
 
@@ -310,9 +439,9 @@ if uploaded_file is not None:
 
                 st.info("No listed skills were detected.")
 
-            # --------------------------------
-            # 12. RESUME TEXT PREVIEW
-            # --------------------------------
+            # ==================================
+            # 13. RESUME TEXT PREVIEW
+            # ==================================
 
             st.divider()
 
@@ -324,9 +453,9 @@ if uploaded_file is not None:
                     height=300
                 )
 
-            # --------------------------------
-            # 13. PREDICTION REPORT
-            # --------------------------------
+            # ==================================
+            # 14. DOWNLOAD REPORT
+            # ==================================
 
             report = pd.DataFrame([{
                 "Filename": uploaded_file.name,
@@ -350,12 +479,16 @@ if uploaded_file is not None:
                 mime="text/csv"
             )
 
-            st.success("Resume analysis completed!")
+            st.success("Resume analysis completed successfully!")
 
         except Exception as e:
 
             st.error(f"Error analyzing resume: {e}")
 
+
+# ==========================================
+# 15. FOOTER
+# ==========================================
 
 st.divider()
 
@@ -365,8 +498,7 @@ st.caption(
 )
 
 st.caption(
-    "Note: Experience is estimated using explicit "
-    "experience statements. It may not capture every "
-    "employment period. Always verify extracted information."
+    "Note: Experience is estimated from explicit "
+    "experience statements and may not include every "
+    "employment period. Please verify the result."
 )
-
