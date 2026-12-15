@@ -9,10 +9,14 @@ import nltk
 import fitz
 import docx2txt
 
-from nltk.corpus import stopwords, wordnet
+from nltk.corpus import stopwords
 from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
 
+
+# =====================================
+# 1. PAGE CONFIGURATION
+# =====================================
 
 st.set_page_config(
     page_title="AI Resume Classification",
@@ -21,16 +25,23 @@ st.set_page_config(
 )
 
 
+# =====================================
+# 2. NLTK SETUP
+# =====================================
+
 @st.cache_resource
 def setup_nltk():
-    for resource in [
-        "stopwords", "punkt", "punkt_tab",
-        "wordnet", "omw-1.4",
-        "averaged_perceptron_tagger_eng"
-    ]:
-        nltk.download(resource, quiet=True)
 
-    return True
+    resources = [
+        "stopwords",
+        "punkt",
+        "punkt_tab",
+        "wordnet",
+        "omw-1.4"
+    ]
+
+    for resource in resources:
+        nltk.download(resource, quiet=True)
 
 
 setup_nltk()
@@ -39,19 +50,24 @@ stop_words = set(stopwords.words("english"))
 lemmatizer = WordNetLemmatizer()
 
 
-# LOAD TRAINED MODEL
+# =====================================
+# 3. LOAD TRAINED MODEL
+# =====================================
+
 @st.cache_resource
 def load_model():
 
-    files = glob.glob("resume_classifier_artifacts*.pkl")
+    files = glob.glob(
+        "resume_classifier_artifacts*.pkl"
+    )
 
     if not files:
         raise FileNotFoundError(
-            "resume_classifier_artifacts.pkl not found."
+            "Trained model file not found."
         )
 
-    with open(files[0], "rb") as f:
-        artifacts = pickle.load(f)
+    with open(files[0], "rb") as file:
+        artifacts = pickle.load(file)
 
     return artifacts["model"]
 
@@ -59,15 +75,21 @@ def load_model():
 try:
     model = load_model()
     model_loaded = True
-except Exception as e:
+
+except Exception as error:
     model_loaded = False
-    st.error(f"Model loading error: {e}")
+    st.error(f"Model loading error: {error}")
 
 
-# EXTRACT RESUME TEXT
+# =====================================
+# 4. EXTRACT RESUME TEXT
+# =====================================
+
 def extract_resume(uploaded_file):
 
-    extension = os.path.splitext(uploaded_file.name)[1].lower()
+    extension = os.path.splitext(
+        uploaded_file.name
+    )[1].lower()
 
     if extension == ".pdf":
 
@@ -76,7 +98,11 @@ def extract_resume(uploaded_file):
             filetype="pdf"
         )
 
-        text = "\n".join(page.get_text() for page in pdf)
+        text = ""
+
+        for page in pdf:
+            text += page.get_text() + "\n"
+
         pdf.close()
 
         return text
@@ -84,29 +110,61 @@ def extract_resume(uploaded_file):
     elif extension == ".docx":
 
         with tempfile.NamedTemporaryFile(
-            delete=False, suffix=".docx"
+            delete=False,
+            suffix=".docx"
         ) as temp:
 
             temp.write(uploaded_file.getvalue())
-            path = temp.name
+            temp_path = temp.name
 
         try:
-            return docx2txt.process(path)
+            text = docx2txt.process(temp_path)
+
         finally:
-            os.remove(path)
+            os.remove(temp_path)
 
-    raise ValueError("Upload a PDF or DOCX file.")
+        return text
+
+    raise ValueError("Upload PDF or DOCX only.")
 
 
-# TEXT PREPROCESSING
+# =====================================
+# 5. TEXT PREPROCESSING
+# =====================================
+
 def clean_text(text):
 
     text = text.lower()
-    text = re.sub(r"http\S+|www\S+", " ", text)
-    text = re.sub(r"\S+@\S+", " ", text)
-    text = re.sub(r"<.*?>", " ", text)
-    text = re.sub(r"[^a-zA-Z\s]", " ", text)
-    text = re.sub(r"\s+", " ", text)
+
+    text = re.sub(
+        r"http\S+|www\S+",
+        " ",
+        text
+    )
+
+    text = re.sub(
+        r"\S+@\S+",
+        " ",
+        text
+    )
+
+    text = re.sub(
+        r"<.*?>",
+        " ",
+        text
+    )
+
+    text = re.sub(
+        r"[^a-zA-Z\s]",
+        " ",
+        text
+    )
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    ).strip()
 
     tokens = word_tokenize(text)
 
@@ -115,78 +173,34 @@ def clean_text(text):
         if word not in stop_words
     ]
 
-    cleaned = [
+    tokens = [
         lemmatizer.lemmatize(word)
         for word in tokens
     ]
 
-    return " ".join(cleaned)
+    return " ".join(tokens)
 
 
-# CANDIDATE NAME
+# =====================================
+# 6. EXPERIENCE EXTRACTION
+# =====================================
 
-def extract_name(text):
-
-    lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip()
-    ]
-
-    excluded_words = {
-        "classification", "internal", "confidential",
-        "resume", "curriculum", "vitae", "profile",
-        "experience", "education", "skills",
-        "objective", "summary", "contact",
-        "phone", "email", "address", "developer"
-    }
-
-    for line in lines[:40]:
-
-        line = re.sub(
-            r'[^a-zA-Z .\'-]',
-            ' ',
-            line
-        ).strip()
-
-        words = line.split()
-
-        if not 1 <= len(words) <= 4:
-            continue
-
-        lower_words = {word.lower() for word in words}
-
-        if lower_words & excluded_words:
-            continue
-
-        if any(len(word) < 2 for word in words):
-            continue
-
-        if len(words) == 1 and len(line) < 4:
-            continue
-
-        if not all(word[0].isupper() for word in words):
-            continue
-
-        return line
-
-    return "Name not identified"
-
-
-
-# EXPERIENCE
 def extract_experience(text):
 
     patterns = [
         r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)\s+of\s+(?:total\s+)?experience",
+
         r"experience\s*[:\-]?\s*(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)",
+
         r"(\d+(?:\.\d+)?)\+?\s*(?:years|year|yrs|yr)"
     ]
 
     for pattern in patterns:
 
         match = re.search(
-            pattern, text, re.IGNORECASE
+            pattern,
+            text,
+            re.IGNORECASE
         )
 
         if match:
@@ -202,15 +216,23 @@ def extract_experience(text):
     return "Not clearly mentioned"
 
 
-# STREAMLIT INTERFACE
+# =====================================
+# 7. STREAMLIT INTERFACE
+# =====================================
+
 st.title("📄 AI Resume Classification System")
 
 st.write(
-    "Upload a resume to identify candidate information "
-    "and predict its professional category."
+    "Upload a resume to automatically identify "
+    "its professional category and experience."
 )
 
 st.divider()
+
+
+# =====================================
+# 8. UPLOAD RESUME
+# =====================================
 
 if model_loaded:
 
@@ -227,59 +249,118 @@ if model_loaded:
 
         if st.button(
             "Analyze Resume",
-            type="primary"
+            type="primary",
+            use_container_width=True
         ):
 
             try:
 
                 with st.spinner("Analyzing resume..."):
 
-                    raw_text = extract_resume(uploaded_file)
+                    # Extract text
+                    raw_text = extract_resume(
+                        uploaded_file
+                    )
 
                     if not raw_text.strip():
-                        st.error("No readable text found.")
+
+                        st.error(
+                            "No readable text found."
+                        )
                         st.stop()
 
-                    cleaned_text = clean_text(raw_text)
+                    # Preprocess text
+                    cleaned_text = clean_text(
+                        raw_text
+                    )
 
                     if not cleaned_text.strip():
-                        st.error("No usable text found.")
+
+                        st.error(
+                            "No usable resume text found."
+                        )
                         st.stop()
 
-                    # MODEL IS A COMPLETE PIPELINE.
-                    # Pass text directly. Do not transform twice.
+                    # Predict category
+                    # Model is a complete Pipeline.
+                    # Do not transform text separately.
+
                     prediction = model.predict(
                         [cleaned_text]
                     )[0]
 
-                    name = extract_name(raw_text)
-                    experience = extract_experience(raw_text)
+                    # Extract experience
+                    experience = extract_experience(
+                        raw_text
+                    )
+
+                # =====================================
+                # 9. DISPLAY RESULTS
+                # =====================================
 
                 st.divider()
+
                 st.header("📊 Resume Analysis Results")
 
-                col1, col2, col3 = st.columns(3)
+                col1, col2 = st.columns(2)
 
-                col1.metric("Candidate Name", name)
-                col2.metric("Experience", experience)
-                col3.metric("Predicted Category", str(prediction))
+                col1.metric(
+                    "Experience",
+                    experience
+                )
 
-                st.success("Resume analysis completed!")
+                col2.metric(
+                    "Predicted Category",
+                    str(prediction)
+                )
 
-                with st.expander("View Original Resume Text"):
+                st.success(
+                    "Resume analysis completed successfully!"
+                )
+
+                st.subheader("Resume Information")
+
+                st.write(
+                    "**Uploaded File:**",
+                    uploaded_file.name
+                )
+
+                st.write(
+                    "**Total Words:**",
+                    len(raw_text.split())
+                )
+
+                with st.expander(
+                    "View Original Resume Text"
+                ):
                     st.text(raw_text[:10000])
 
-                with st.expander("View Preprocessed Text"):
+                with st.expander(
+                    "View Preprocessed Text"
+                ):
                     st.text(cleaned_text[:10000])
 
-            except Exception as e:
-                st.error(f"Analysis error: {e}")
+            except Exception as error:
+
+                st.error(
+                    f"Analysis error: {error}"
+                )
 
 else:
-    st.error("Model could not be loaded. Check your PKL file.")
+
+    st.error(
+        "Model could not be loaded. "
+        "Check your PKL file in GitHub."
+    )
+
+
+# =====================================
+# 10. FOOTER
+# =====================================
 
 st.divider()
 
 st.caption(
-    "Resume Classification | NLP | TF-IDF | SVM | Machine Learning"
+    "Resume Classification System | "
+    "NLP | TF-IDF | SVM | Machine Learning"
 )
