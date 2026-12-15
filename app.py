@@ -24,7 +24,7 @@ st.set_page_config(
 @st.cache_resource
 def load_artifacts():
 
-    with open("resume_classifier_artifacts.pkl", "rb") as file:
+    with open("resume_classifier_artifacts (4).pkl", "rb") as file:
         artifacts = pickle.load(file)
 
     model = artifacts["model"]
