@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import joblib
@@ -17,12 +16,13 @@ from nltk.stem import WordNetLemmatizer
 # --------------------------------
 
 st.set_page_config(
-    page_title="AI Resume Classification",
+    page_title="RESUME CLASSIFICATION",
     page_icon="📄",
     layout="wide"
 )
 
-st.title("📄 AI Resume Classification System")
+st.title("📄 RESUME CLASSIFICATION")
+
 st.write(
     "Upload a resume to predict its job category, "
     "estimate experience and identify skills."
@@ -88,6 +88,8 @@ def extract_resume_text(uploaded_file):
 
         for page in pdf_document:
             text += page.get_text() + "\n"
+
+        pdf_document.close()
 
         return text
 
@@ -358,7 +360,7 @@ if uploaded_file is not None:
 st.divider()
 
 st.caption(
-    "AI Resume Classification System | "
+    "RESUME CLASSIFICATION | "
     "Machine Learning Project | Decision Tree"
 )
 
